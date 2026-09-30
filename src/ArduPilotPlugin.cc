@@ -356,6 +356,10 @@ class gz::sim::systems::ArduPilotPluginPrivate
   /// \brief Transform from model orientation to x-forward and z-up
   public: gz::math::Pose3d modelXYZToAirplaneXForwardZDown;
 
+  /// \brief Rotation from IMU message axes to aircraft body axes (FRD).
+  /// Existing models publish FRD directly, so the default is identity.
+  public: gz::math::Pose3d imuXYZToAirplaneXForwardZDown{0, 0, 0, 0, 0, 0};
+
   /// \brief Transform from world frame to NED frame
   public: gz::math::Pose3d gazeboXYZToNED;
 
@@ -489,6 +493,11 @@ void gz::sim::systems::ArduPilotPlugin::Configure(
     this->dataPtr->gazeboXYZToNED =
         sdfClone->Get<gz::math::Pose3d>("gazeboXYZToNED");
   }
+
+  // Independently rotate IMU vectors; model pose conversion does not change
+  // the sensor measurements. The translation component is not used.
+  this->dataPtr->imuXYZToAirplaneXForwardZDown = sdfClone->Get(
+      "imuXYZToAirplaneXForwardZDown", gz::math::Pose3d::Zero).first;
 
   // Load control channel params
   this->LoadControlChannels(sdfClone, _ecm);
@@ -1729,11 +1738,9 @@ void gz::sim::systems::ArduPilotPlugin::CreateStateJSON(
         imuMsg = this->dataPtr->imuMsg;
     }
 
-    // it is assumed that the imu orientation conforms to the
-    // aircraft convention:
-    //   x-forward
-    //   y-right
-    //   z-down
+    // IMU measurements must reach ArduPilot in aircraft body axes (FRD).
+    // By default the sensor already publishes FRD; shared FLU sensors can
+    // opt into conversion via imuXYZToAirplaneXForwardZDown.
 
     // get linear acceleration
     gz::math::Vector3d linearAccel{
@@ -1748,6 +1755,11 @@ void gz::sim::systems::ArduPilotPlugin::CreateStateJSON(
         imuMsg.angular_velocity().y(),
         imuMsg.angular_velocity().z(),
     };
+
+    const auto &imuRotation =
+        this->dataPtr->imuXYZToAirplaneXForwardZDown.Rot();
+    linearAccel = imuRotation.RotateVector(linearAccel);
+    angularVel = imuRotation.RotateVector(angularVel);
 
     /*
       Gazebo versus ArduPilot frame conventions
